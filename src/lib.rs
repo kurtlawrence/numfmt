@@ -301,6 +301,8 @@ pub struct Formatter {
     precision: Precision,
     /// The auto scales.
     scales: Scales,
+    /// Keep exactly the requested number of fractional digits.
+    pad_decimals: bool,
     /// Optional suffix.
     suffix: [u8; SUFFIX_LIM],
     suffix_len: usize,
@@ -325,6 +327,7 @@ impl Formatter {
             thou_sep: None,
             start: 0,
             precision: Precision::Unspecified,
+            pad_decimals: false,
             scales: Scales::none(),
             suffix: [0; SUFFIX_LIM],
             suffix_len: 0,
@@ -377,10 +380,35 @@ impl Formatter {
         self
     }
 
-    /// Set the precision.
+    /// Set the precision, disabling any fixed decimal padding.
     pub fn precision(mut self, precision: Precision) -> Self {
         self.precision = precision;
+        self.pad_decimals = false;
+        self.strbuf.truncate(BUF_LEN);
         self
+    }
+
+    /// Truncate as with [`Precision::Decimals`], padding with trailing zeros
+    /// when fewer than `digits` fractional digits are present.
+    ///
+    /// ```rust
+    /// # use numfmt::*;
+    /// let mut f = Formatter::currency("AU$").unwrap().fixed_decimals(2);
+    /// assert_eq!(f.fmt2(1234.5), "AU$1,234.50");
+    /// assert_eq!(f.fmt2(0.0), "AU$0.00");
+    /// ```
+    pub fn fixed_decimals(mut self, digits: u8) -> Self {
+        self.precision = Decimals(digits);
+        self.pad_decimals = true;
+        self.strbuf.resize(self.buffer_len(), 0);
+        self
+    }
+
+    fn buffer_len(&self) -> usize {
+        match self.precision {
+            Decimals(d) if self.pad_decimals => BUF_LEN + usize::from(d),
+            _ => BUF_LEN,
+        }
     }
 
     /// Set the scaling.
@@ -540,11 +568,7 @@ impl Formatter {
 
     /// Format the number into `strbuf`. Returns the number of bytes written.
     fn fmt_into_buf<N: Numeric>(&self, strbuf: &mut [u8], num: N) -> usize {
-        debug_assert_eq!(
-            strbuf.len(),
-            BUF_LEN,
-            "the buffer is expected to be {BUF_LEN} wide"
-        );
+        debug_assert_eq!(strbuf.len(), self.buffer_len());
 
         if num.is_nan() {
             strbuf[..3].copy_from_slice(b"NaN");
@@ -555,6 +579,9 @@ impl Formatter {
         } else if num.is_infinite() {
             strbuf[..3].copy_from_slice(b"\xE2\x88\x9E");
             3
+        } else if num.is_zero() && self.pad_decimals {
+            let cursor = self.start + self.write_num(strbuf, 0.0, self.precision);
+            self.apply_suffix(strbuf, cursor)
         } else if num.is_zero() {
             strbuf[..1].copy_from_slice(b"0");
             1
@@ -647,15 +674,18 @@ impl Formatter {
             }
 
             match precision {
-                Significance(d) | Decimals(d) if in_frac => {
-                    if digits >= d {
-                        break;
-                    }
-                }
+                Significance(d) | Decimals(d) if in_frac && digits >= d => break,
                 _ => (),
             }
         }
 
+        if self.pad_decimals {
+            if let Decimals(d) = precision {
+                let padding = usize::from(d.saturating_sub(digits));
+                strbuf[idx..idx + padding].fill(b'0');
+                written += padding;
+            }
+        }
         written
     }
 
@@ -693,6 +723,7 @@ impl PartialEq for Formatter {
     fn eq(&self, other: &Self) -> bool {
         std::ptr::fn_addr_eq(self.convert, other.convert)
             && self.precision == other.precision
+            && self.pad_decimals == other.pad_decimals
             && self.thou_sep == other.thou_sep
             // need to use the other suffix len.
             && self.suffix[..self.suffix_len] == other.suffix[..other.suffix_len]
@@ -708,6 +739,7 @@ impl Hash for Formatter {
         self.strbuf[..self.start].hash(hasher);
         self.thou_sep.hash(hasher);
         self.precision.hash(hasher);
+        self.pad_decimals.hash(hasher);
         self.scales.hash(hasher);
         self.suffix[..self.suffix_len].hash(hasher);
         self.convert.hash(hasher);
