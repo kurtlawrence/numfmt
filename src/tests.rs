@@ -173,6 +173,40 @@ fn decimals_test() {
 }
 
 #[test]
+fn fixed_decimals_test() {
+    let mut f = Formatter::currency("AU$").unwrap().fixed_decimals(2);
+    assert_eq!(f.fmt2(12_345_678_900.0), "AU$12,345,678,900.00");
+    assert_eq!(f.fmt2(0.0), "AU$0.00");
+    assert_eq!(f.fmt2(-4.5), "AU$-4.50");
+    assert_eq!(f.fmt2(4.567), "AU$4.56");
+    assert_eq!(f.fmt2(0.0015), "AU$1.50e-3");
+
+    let mut f = Formatter::new().separator('.').unwrap().fixed_decimals(3);
+    assert_eq!(f.fmt2(1234.5), "1.234,500");
+    assert_eq!(f.fmt_string(12), "12,000");
+
+    let mut f = f.fixed_decimals(0);
+    assert_eq!(f.fmt2(5.6), "5");
+}
+
+#[test]
+fn fixed_decimals_buffer_and_reset() {
+    let mut f = Formatter::new().fixed_decimals(u8::MAX);
+    let expected = format!("1.{}", "0".repeat(255));
+    assert_eq!(f.fmt2(1.0), expected);
+    let mut buf = String::from("value: ");
+    f.fmt_into(&mut buf, 1);
+    assert_eq!(buf, format!("value: {expected}"));
+
+    let mut f = Formatter::default().fixed_decimals(3);
+    assert_eq!(f.fmt2(1200.0), "1.200 K");
+    assert_ne!(f, Formatter::default());
+    let mut f = f.precision(Decimals(3));
+    assert_eq!(f.fmt2(1200.0), "1.2 K");
+    assert_eq!(f, Formatter::default());
+}
+
+#[test]
 fn significance_test() {
     let mut f = Formatter::default().precision(Significance(2));
     assert_eq!(f.fmt2(1234.0), "1.2 K");
